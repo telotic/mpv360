@@ -36,6 +36,8 @@
 local mp = require "mp"
 local options = require "mp.options"
 
+local enable, disable  -- Forward declaration
+
 local config = {
     -- Initial camera orientation (in radians)
     yaw = 0.0,                          -- Horizontal rotation (-π to π]
@@ -149,6 +151,15 @@ local function update_params()
     config.fisheye_fov = clamp(config.fisheye_fov, eps, 2 * math.pi)
     config.sampling = clamp(config.sampling, 0, #sampling_names)
 
+    -- REACTIVE TRIGGER: Checks if script-opts changed 'enabled'
+    if config.enabled and keepaspect == nil then
+        enable()
+        return -- enable() calls update_params at its end, so we exit this call
+    elseif not config.enabled and keepaspect ~= nil then
+        disable()
+        return
+    end
+
     if not config.enabled then
         return
     end
@@ -245,17 +256,19 @@ local function start_mouse_look()
     mp.add_forced_key_binding("ESC", "_mpv360_esc", stop_mouse_look)
 end
 
-local function enable()
+function enable()
     stop_mouse_look()
 
     config.enabled = true
-    update_params()
+
     mp.commandv("no-osd", "change-list", "glsl-shaders", "append", config.shader_path)
 
     add_key_bindings()
 
     keepaspect = mp.get_property_native("keepaspect")
     mp.set_property_bool("keepaspect", false)
+
+    update_params()
 
     local msg = "360° mode enabled - " .. projection_names[config.input_projection]
     if config["show-help"] then
@@ -264,7 +277,7 @@ local function enable()
     mp.osd_message(msg)
 end
 
-local function disable()
+function disable()
     stop_mouse_look()
     remove_key_bindings()
 
