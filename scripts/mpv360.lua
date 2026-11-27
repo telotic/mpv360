@@ -43,12 +43,12 @@ local config = {
     yaw = 0.0,                          -- Horizontal rotation (-π to π]
     pitch = 0.0,                        -- Vertical rotation (-π/2 to π/2)
     roll = 0.0,                         -- Camera tilt (-π to π)
-    fov = math.rad(120),                -- Field of view (0 to π)
+    fov = math.rad(120),                -- Horizontal lens FOV (0 to π)
 
     input_projection = 0,               -- 0=equirectangular, 1=dual_fisheye,
                                         -- 2=dual_hequirectangular, 3=hequirectangular
     eye = 0,                            -- 0=left, 1=right (for dual formats)
-    fisheye_fov = math.rad(180),        -- fisheye fov (0 to 2π]
+    fisheye_fov = math.rad(180),        -- Source fisheye FOV (0 to 2π]
     sampling = 0,                       -- 0=linear, 1=mitchell, 2=lanczos
 
     shader_path = mp.command_native({"expand-path", "~~/shaders/mpv360.glsl"}),
@@ -72,6 +72,7 @@ local cursor_autohide
 local osc_visibility
 local keepaspect
 local last_shader_params
+local camera_dolly = 0.0             -- Backward offset from dome center, in dome radii
 local blur_yaw, blur_pitch = 0.0, 0.0
 
 local projection_names = {
@@ -118,7 +119,7 @@ local function show_values()
                         or ""
     local info = string.format(
         "Proj: %s" ..  fisheye_fov .. eye .. " | Sampling: %s\n" ..
-        "Yaw: %.1f° | Pitch: %.1f° | Roll: %.1f° | FOV: %.1f°",
+        "Yaw: %.1f° | Pitch: %.1f° | Roll: %.1f° | Lens FOV: %.1f°",
         projection_names[config.input_projection] or "N/A",
         sampling_names[config.sampling] or "N/A",
         math.deg(config.yaw), math.deg(config.pitch), math.deg(config.roll),
@@ -175,10 +176,10 @@ local function update_params(from_mouse)
     local params = string.format(
         "mpv360/fov=%f,mpv360/yaw=%f,mpv360/pitch=%f,mpv360/roll=%f," ..
         "mpv360/input_projection=%d,mpv360/fisheye_fov=%f,mpv360/eye=%d,mpv360/sampling=%d," ..
-        "mpv360/blur_yaw=%f,mpv360/blur_pitch=%f,mpv360/blur_divisor=%d",
+        "mpv360/blur_yaw=%f,mpv360/blur_pitch=%f,mpv360/blur_divisor=%d,mpv360/camera_dolly=%f",
         config.fov, config.yaw, config.pitch, config.roll,
         config.input_projection, config.fisheye_fov, config.eye, config.sampling,
-        blur_yaw, blur_pitch, blur_divisor
+        blur_yaw, blur_pitch, blur_divisor, camera_dolly
     )
     if from_mouse and params == last_shader_params then
         return
@@ -284,6 +285,11 @@ local function stop_mouse_look()
     mp.remove_key_binding("_mpv360_wheel_down")
 end
 
+local function adjust_camera_dolly(delta)
+    camera_dolly = clamp(camera_dolly + delta, 0.0, 1.0)
+    update_params(true)
+end
+
 local function start_mouse_look()
     if not config.enabled or mouse_look_active then
         return
@@ -298,12 +304,10 @@ local function start_mouse_look()
     mp.osd_message("Mouse look enabled. Press ESC or Ctrl+click to exit.")
     mp.observe_property("mouse-pos", "native", on_mouse_move)
     mp.add_forced_key_binding("WHEEL_UP", "_mpv360_wheel_up", function ()
-        commands["fov-decrease"]()
-        update_params()
+        adjust_camera_dolly(-0.05)
     end)
     mp.add_forced_key_binding("WHEEL_DOWN", "_mpv360_wheel_down", function ()
-        commands["fov-increase"]()
-        update_params()
+        adjust_camera_dolly(0.05)
     end)
     mp.add_forced_key_binding("ESC", "_mpv360_esc", stop_mouse_look)
 end
@@ -353,7 +357,7 @@ local function show_help()
         "",
         "• Enable mouse look: " .. get_key("toggle-mouse-look"),
         "• Exit mouse look: ESC or " .. get_key("toggle-mouse-look"),
-        "• Adjust FOV (in mouse look): Scroll wheel",
+        "• Camera dolly (in mouse look): Scroll down to dolly out, up to dolly in",
         "",
         "• Toggle 360° mode: " .. get_key("toggle"),
         "• Reset view: " .. get_key("reset-view"),
@@ -363,8 +367,8 @@ local function show_help()
         "• Look right: " .. get_key("look-right"),
         "• Roll left: " .. get_key("roll-left"),
         "• Roll right: " .. get_key("roll-right"),
-        "• Increase FOV: " .. get_key("fov-increase"),
-        "• Decrease FOV: " .. get_key("fov-decrease"),
+        "• Increase lens FOV: " .. get_key("fov-increase"),
+        "• Decrease lens FOV: " .. get_key("fov-decrease"),
         "",
         "• Cycle projection: " .. get_key("cycle-projection"),
         "• Increase Fisheye FOV: " .. get_key("fisheye-fov-increase"),
@@ -400,6 +404,7 @@ commands = {
         config.pitch = initial_pos.pitch
         config.roll = initial_pos.roll
         config.fov = initial_pos.fov
+        camera_dolly = 0.0
     end,
     ["cycle-projection"] = function ()
         config.input_projection = (config.input_projection + 1) % (#projection_names + 1)

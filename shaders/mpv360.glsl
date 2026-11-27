@@ -65,6 +65,12 @@ lanczos
 //!MAXIMUM 3
 1
 
+//!PARAM camera_dolly
+//!TYPE float
+//!MINIMUM 0.0
+//!MAXIMUM 1.0
+0.0
+
 //!HOOK MAINPRESUB
 //!BIND HOOKED
 //!WIDTH OUTPUT.w blur_divisor /
@@ -344,6 +350,12 @@ vec4 render(vec2 uv, int source_eye) {
 
     vec2 scaled_uv = uv * vec2(fov_scale_x, fov_scale_y);
     vec3 view_dir = normalize(vec3(scaled_uv, 1.0));
+    if (camera_dolly > 0.0) {
+        // Use the forward hit on the unit dome from the offset camera position.
+        float b = camera_dolly * view_dir.z;
+        float hit_distance = b + sqrt(b * b + (1.0 - camera_dolly * camera_dolly));
+        view_dir = hit_distance * view_dir - vec3(0.0, 0.0, camera_dolly);
+    }
     vec3 dir = rot_yaw * rot_pitch * rot_roll * view_dir;
 
     vec2 coord;
@@ -406,6 +418,13 @@ vec2 rotate_plane(vec2 v, float angle) {
 vec2 camera_motion(vec2 screen) {
     vec2 view_scale = tan(fov * 0.5) * vec2(1.0, target_size.y / target_size.x);
     vec3 previous_ray = vec3(screen * view_scale, 1.0);
+    if (camera_dolly > 0.0) {
+        // Match the dome intersection in render() before reprojecting the hit.
+        previous_ray = normalize(previous_ray);
+        float b = camera_dolly * previous_ray.z;
+        float hit_distance = b + sqrt(b * b + (1.0 - camera_dolly * camera_dolly));
+        previous_ray = hit_distance * previous_ray - vec3(0.0, 0.0, camera_dolly);
+    }
 
     // Apply the current rotation, then undo the previous one. The two yaw
     // rotations combine into just the yaw delta; roll did not change.
@@ -415,6 +434,8 @@ vec2 camera_motion(vec2 screen) {
     previous_ray.yz = rotate_plane(previous_ray.yz, blur_pitch - pitch);
     previous_ray.xy = rotate_plane(previous_ray.xy, -roll);
 
+    // Project from the previous camera position, not the dome center.
+    previous_ray.z += camera_dolly;
     vec2 previous_screen = previous_ray.xy / (max(previous_ray.z, 1e-3) * view_scale);
     return previous_screen - screen;
 }
