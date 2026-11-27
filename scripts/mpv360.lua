@@ -71,6 +71,8 @@ local last_mouse_pos
 local cursor_autohide
 local osc_visibility
 local keepaspect
+local last_shader_params
+local blur_yaw, blur_pitch = 0.0, 0.0
 
 local projection_names = {
     [0] = "Equirectangular",
@@ -125,11 +127,15 @@ local function show_values()
     mp.osd_message(info)
 end
 
-local function update_params()
-    local function clamp(value, min, max)
-        return math.min(math.max(value, min), max)
-    end
+local function clamp(value, min, max)
+    return math.min(math.max(value, min), max)
+end
 
+local function has_mouse_blur()
+    return blur_yaw ~= 0 or blur_pitch ~= 0
+end
+
+local function update_params(from_mouse)
     local function normalize(angle)
         while angle > math.pi do
             angle = angle - 2 * math.pi
@@ -164,14 +170,24 @@ local function update_params()
         return
     end
 
+    -- The divisor also gates the shader's blur pass.
+    local blur_divisor = has_mouse_blur() and 3 or 1
     local params = string.format(
         "mpv360/fov=%f,mpv360/yaw=%f,mpv360/pitch=%f,mpv360/roll=%f," ..
-        "mpv360/input_projection=%d,mpv360/fisheye_fov=%f,mpv360/eye=%d,mpv360/sampling=%d",
+        "mpv360/input_projection=%d,mpv360/fisheye_fov=%f,mpv360/eye=%d,mpv360/sampling=%d," ..
+        "mpv360/blur_yaw=%f,mpv360/blur_pitch=%f,mpv360/blur_divisor=%d",
         config.fov, config.yaw, config.pitch, config.roll,
-        config.input_projection, config.fisheye_fov, config.eye, config.sampling
+        config.input_projection, config.fisheye_fov, config.eye, config.sampling,
+        blur_yaw, blur_pitch, blur_divisor
     )
+    if from_mouse and params == last_shader_params then
+        return
+    end
     mp.commandv("no-osd", "change-list", "glsl-shader-opts", "add", params)
-    show_values()
+    last_shader_params = params
+    if not from_mouse then
+        show_values()
+    end
 end
 
 local function add_key_bindings()
@@ -196,26 +212,62 @@ local function remove_key_bindings()
     end
 end
 
-local function on_mouse_move()
+local function clear_mouse_blur()
+    if not has_mouse_blur() then
+        return
+    end
+    blur_yaw, blur_pitch = 0.0, 0.0
+    if config.enabled then
+        update_params(true)
+    end
+end
+
+local mouse_blur_timeout = mp.add_timeout(0.05, clear_mouse_blur, true)
+
+-- Coalesce high-rate mouse events into one renderer update per timer tick.
+local mouse_update = mp.add_timeout(1 / 60, function()
     local mouse_pos = mp.get_property_native("mouse-pos")
-    local dx = mouse_pos.x - last_mouse_pos.x
-    local dy = mouse_pos.y - last_mouse_pos.y
+    if not mouse_pos then
+        return
+    end
+    local previous_pos = last_mouse_pos or mouse_pos
+    local dx = mouse_pos.x - previous_pos.x
+    local dy = mouse_pos.y - previous_pos.y
     last_mouse_pos = mouse_pos
+    if dx == 0 and dy == 0 then
+        return
+    end
 
     if config.invert_mouse then
         dx = dx * -1
         dy = dy * -1
     end
 
-    config.yaw = config.yaw + dx * config.mouse_sensitivity
-    config.pitch = config.pitch - dy * config.mouse_sensitivity
+    local previous_pitch = config.pitch
+    blur_yaw = dx * config.mouse_sensitivity
+    config.yaw = config.yaw + blur_yaw
+    config.pitch = clamp(previous_pitch - dy * config.mouse_sensitivity, -math.pi / 2, math.pi / 2)
+    blur_pitch = config.pitch - previous_pitch
 
-    update_params()
+    mouse_blur_timeout:kill()
+    if has_mouse_blur() then
+        mouse_blur_timeout:resume()
+    end
+    update_params(true)
+end, true)
+
+local function on_mouse_move()
+    if not mouse_update:is_enabled() then
+        mouse_update:resume()
+    end
 end
 
 local function stop_mouse_look()
     mouse_look_active = false
     mp.unobserve_property(on_mouse_move)
+    mouse_update:kill()
+    mouse_blur_timeout:kill()
+    clear_mouse_blur()
 
     if cursor_autohide ~= nil then
         mp.set_property_native("cursor-autohide", cursor_autohide)
@@ -375,7 +427,7 @@ for cmd in pairs(commands) do
     config[cmd] = ""
 end
 
-options.read_options(config, "mpv360", update_params)
+options.read_options(config, "mpv360", function() update_params() end)
 
 initial_pos = {
     yaw = config.yaw,

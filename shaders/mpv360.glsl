@@ -51,8 +51,24 @@ linear
 mitchell
 lanczos
 
+//!PARAM blur_yaw
+//!TYPE float
+0.0
+
+//!PARAM blur_pitch
+//!TYPE float
+0.0
+
+//!PARAM blur_divisor
+//!TYPE int
+//!MINIMUM 1
+//!MAXIMUM 3
+1
+
 //!HOOK MAINPRESUB
 //!BIND HOOKED
+//!WIDTH OUTPUT.w blur_divisor /
+//!HEIGHT OUTPUT.h blur_divisor /
 //!DESC mpv360 - 360° Video Viewer
 
 #define M_PI 3.1415926535897932
@@ -375,4 +391,67 @@ vec4 hook() {
     }
 
     return render(uv * 2.0 - 1.0, eye);
+}
+
+//!HOOK MAINPRESUB
+//!BIND HOOKED
+//!WHEN blur_divisor 1 >
+//!DESC mpv360 - Camera Motion Blur
+
+vec2 rotate_plane(vec2 v, float angle) {
+    float c = cos(angle), s = sin(angle);
+    return mat2(c, s, -s, c) * v;
+}
+
+vec2 camera_motion(vec2 screen) {
+    vec2 view_scale = tan(fov * 0.5) * vec2(1.0, target_size.y / target_size.x);
+    vec3 previous_ray = vec3(screen * view_scale, 1.0);
+
+    // Apply the current rotation, then undo the previous one. The two yaw
+    // rotations combine into just the yaw delta; roll did not change.
+    previous_ray.xy = rotate_plane(previous_ray.xy, roll);
+    previous_ray.yz = rotate_plane(previous_ray.yz, pitch);
+    previous_ray.xz = rotate_plane(previous_ray.xz, -blur_yaw);
+    previous_ray.yz = rotate_plane(previous_ray.yz, blur_pitch - pitch);
+    previous_ray.xy = rotate_plane(previous_ray.xy, -roll);
+
+    vec2 previous_screen = previous_ray.xy / (max(previous_ray.z, 1e-3) * view_scale);
+    return previous_screen - screen;
+}
+
+vec4 hook() {
+    vec2 uv = HOOKED_pos;
+    bool side_by_side = eye == both && (input_projection == dual_fisheye ||
+        input_projection == dual_half_equirectangular ||
+        input_projection == dual_vert_equirectangular ||
+        input_projection == dual_equiangular_cubemap);
+    vec2 eye_extent = vec2(side_by_side ? 0.5 : 1.0, 1.0);
+    vec2 eye_origin = vec2(side_by_side && uv.x >= 0.5 ? 0.5 : 0.0, 0.0);
+    vec2 screen = (uv - eye_origin) / eye_extent * 2.0 - 1.0;
+    vec2 motion_uv = camera_motion(screen) * (0.5 * eye_extent);
+    float radius = length(motion_uv * HOOKED_size);
+    if (radius < 1e-3)
+        return HOOKED_tex(uv);
+
+    // Cap the radius in low-resolution pixels to keep neighboring taps close.
+    vec2 step_uv = motion_uv * (min(1.0, 16.0 / radius) / 8.0);
+    // Keep blur taps inside the current eye.
+    vec2 half_texel = 0.5 / HOOKED_size;
+    vec2 lo = eye_origin + half_texel;
+    vec2 hi = eye_origin + eye_extent - half_texel;
+
+    // Symmetric Gaussian kernel with sigma = 3 taps and a radius of 8 taps.
+    const float weights[8] = float[8](
+        0.945959, 0.800737, 0.606531, 0.411112,
+        0.249352, 0.135335, 0.065729, 0.028566
+    );
+    vec4 color = HOOKED_tex(uv);
+    float weight_sum = 1.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 offset = float(i + 1) * step_uv;
+        color += weights[i] * (HOOKED_tex(clamp(uv - offset, lo, hi)) +
+                               HOOKED_tex(clamp(uv + offset, lo, hi)));
+        weight_sum += 2.0 * weights[i];
+    }
+    return color / weight_sum;
 }
